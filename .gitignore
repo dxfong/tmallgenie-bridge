@@ -1,0 +1,16 @@
+# Runtime account credentials and MAC must never be committed.
+data/
+GenieAccount.json
+GenieMac.txt
+
+# Optional offline upstream checkout (see Dockerfile / README).
+upstream/*
+!upstream/.gitkeep
+
+__pycache__/
+*.py[cod]
+*.o
+*.a
+build/
+.vscode/
+.DS_Store

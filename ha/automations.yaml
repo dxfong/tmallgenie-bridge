@@ -1,0 +1,59 @@
+# 基于「天猫精灵桥接」集成的自动化示例（不再需要 rest_command）。
+#
+# 两个实体：
+#   text.genie_command   输入语音口令，写入即发送
+#   sensor.genie_reply   最后一条云端回复文本
+#
+# 口令必须用天猫精灵 App「语音口令」列表里的标准别名（如「电热毯」），
+# 不是自定义显示名（如「石墨烯地暖垫」）；温度用中文数字。
+
+# ---- 1. 直接发口令 ---------------------------------------------------------
+- alias: "精灵桥接 · 打开电热毯"
+  id: genie_bridge_open_dianretan
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.your_sensor
+      to: "on"
+  action:
+    - service: text.set_value
+      target:
+        entity_id: text.genie_command
+      data:
+        value: "打开电热毯"
+
+# ---- 2. 温度（中文数字映射，HA 模板需 JSON + from_json 还原字典） ----------
+- alias: "精灵桥接 · 电热毯目标温度"
+  id: genie_bridge_dianretan_temp
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: input_number.dianretan_wendu
+  variables:
+    cn_json: '{"16":"十六","17":"十七","18":"十八","19":"十九","20":"二十","21":"二十一","22":"二十二","23":"二十三","24":"二十四","25":"二十五","26":"二十六","27":"二十七","28":"二十八","29":"二十九","30":"三十","31":"三十一","32":"三十二","33":"三十三","34":"三十四","35":"三十五"}'
+    spoken: "{{ (cn_json | from_json).get((trigger.to_state.state | int) | string, '三十') }}"
+  action:
+    - service: text.set_value
+      target:
+        entity_id: text.genie_command
+      data:
+        value: "电热毯的温度调到{{ spoken }}"
+
+# ---- 3. 收到回复时触发（事件，非实体） ------------------------------------
+# 集成在新回复到达时发 tmallgenie_bridge_reply，携带 text / last_command。
+- alias: "精灵桥接 · 回复播报"
+  id: genie_bridge_on_reply
+  mode: queued
+  trigger:
+    - platform: event
+      event_type: tmallgenie_bridge_reply
+  action:
+    - service: persistent_notification.create
+      data:
+        title: "天猫精灵回复"
+        message: "{{ trigger.event.data.text }}"
+
+# 相对调节更稳，不需要中文数字：
+#   value: "电热毯的温度调高一点" / "电热毯的温度调低一点"
+# 童锁：
+#   value: "打开电热毯的童锁功能" / "关闭电热毯的童锁功能"

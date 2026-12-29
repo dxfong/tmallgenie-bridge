@@ -1,0 +1,10 @@
+# Build context = repository root. Only the C sources / build files are needed
+# inside the image; HA integration files and docs stay outside.
+.git
+.gitignore
+.github
+data/
+ha/
+*.md
+LICENSE
+NOTICE

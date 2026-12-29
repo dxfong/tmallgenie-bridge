@@ -1,0 +1,36 @@
+# Build context is the repository root. Upstream SDK is fetched by the
+# Dockerfile, so no sibling checkout is needed.
+# Usage: docker compose up -d --build
+services:
+  tmallgenie-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # PassWall2-style environments: bridge network cannot reach apt/registry,
+      # so the build must use the host network (same for runtime, see below).
+      network: host
+      args:
+        UPSTREAM_REPO: https://github.com/sepnic/tmallgenie_open.git
+        UPSTREAM_REF: main
+    image: tmallgenie-bridge:latest
+    container_name: tmallgenie-bridge
+    restart: unless-stopped
+    # A self-created bridge network cannot reach g-aicloud.alibaba.com:443 in
+    # some proxy setups; host networking is the verified-working option.
+    # If your network is unrestricted, you may instead use:
+    #   ports: ["8080:8080"]   (and remove network_mode)
+    network_mode: host
+    volumes:
+      - ./data:/data          # GenieAccount.json + GenieMac.txt persistence
+    environment:
+      GENIE_HTTP_PORT: "8080"
+      GENIE_ACCOUNT_FILE: /data/GenieAccount.json
+      GENIE_MAC_FILE: /data/GenieMac.txt
+      TZ: Asia/Shanghai
+      # GENIE_BRIDGE_TOKEN: "change-me"       # optional API auth
+      # GENIE_BIZ_TYPE: ""                     # optional own biz (enterprise)
+      # GENIE_BIZ_GROUP: ""
+      # GENIE_BIZ_SECRET: ""
+      # GENIE_MAC: "02:00:00:00:00:01"        # optional fixed MAC
+    mem_limit: 64m
+    cpus: 0.5

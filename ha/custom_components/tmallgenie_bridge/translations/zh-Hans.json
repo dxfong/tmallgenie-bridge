@@ -1,0 +1,35 @@
+{
+  "title": "天猫精灵桥接",
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接桥接容器",
+        "description": "填写 tmallgenie-bridge 容器所在主机的 IP 与 HTTP 端口。HA 与容器同机时可用 127.0.0.1。",
+        "data": {
+          "host": "容器 IP / 主机名",
+          "port": "容器端口",
+          "token": "访问令牌（可选，GENIE_BRIDGE_TOKEN）",
+          "scan_interval": "回复轮询间隔（秒）"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "无法连接桥接服务，请检查容器 IP、端口与令牌"
+    },
+    "abort": {
+      "already_configured": "该桥接容器已配置"
+    }
+  },
+  "entity": {
+    "text": {
+      "genie_command": {
+        "name": "语音口令"
+      }
+    },
+    "sensor": {
+      "genie_reply": {
+        "name": "最后回复"
+      }
+    }
+  }
+}

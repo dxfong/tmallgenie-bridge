@@ -1,0 +1,17 @@
+tmallgenie-bridge
+Copyright 2026 dxfong
+
+This project is developed on top of tmallgenie_open by sepnic:
+    https://github.com/sepnic/tmallgenie_open
+Licensed under the Apache License, Version 2.0. Sincere thanks to the original
+author for open-sourcing the Genie SDK vendor interface and core sources.
+
+This repository does NOT redistribute any source file from tmallgenie_open, nor
+the closed-source prebuilt archive libtmallgenie_protocol.a. The Dockerfile
+fetches the upstream checkout at build time. Please respect the upstream
+project's license and its "personal study / research only, no commercial use"
+notice.
+
+The bridge sources in src/, include/ and the Home Assistant integration in
+ha/custom_components/tmallgenie_bridge/ are original work written for this
+project, licensed under the Apache License, Version 2.0 (see LICENSE).
