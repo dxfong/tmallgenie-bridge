@@ -173,7 +173,9 @@ docker stats tmallgenie-bridge --no-stream
 
 更多示例见 `ha/automations.yaml`（开关、中文数字温度映射、回复事件播报）。**不需要** `rest_command` 或 `rest` sensor，也不需要改 `configuration.yaml`。
 
-> **为什么发完会清空**：HA 前端 `hui-text-entity-row` 只在输入值 `!== stateObj.state` 时才调 `text.set_value`，且输入框 `.value` 绑定到 `stateObj.state`。若把上次口令留在实体状态里，再次输入一字不差的文本不会触发 `change`，指令发不出去。集成把实体当作**命令输入框**：发送后 state 置空，同时更新 `last_command` / `sent_at` 属性，以强制一次 `state_changed` 事件让前端重新渲染并清空输入框。后端 `text.set_value` 服务本身没有去重，自动化里重复发同一文本一直是可行的。
+> **为什么发完会清空**：HA 前端 `hui-text-entity-row` 只在输入值 `!== stateObj.state` 时才调 `text.set_value`，且把输入框 `.value` 绑定到 `stateObj.state`（Lit 仅在**绑定值变化**时才写 DOM）。若把上次口令留在实体状态里，再次输入一字不差的文本不会触发 `change`。
+> 集成把实体当作**命令输入框**：发送后 state 先置为本次口令（真实状态变化 → 活动记录显示该指令、Lit 提交新绑定值），约 0.8 秒后再置为 `""`（又一次真实状态变化 → Lit 把输入框清空）。下一次输入相同口令必然是值变化。清空回调必须带 `@callback`，否则 `async_call_later` 把它当 executor 任务，在工作线程调用 `async_write_ha_state` 会被 HA 线程安全校验拒绝，清空永远不发生。
+> 后端 `text.set_value` 服务本身**没有去重**，自动化里重复发同一文本一直是可行的；`last_command` / `sent_at` 属性在清空后仍保留上次口令。每次发送会在活动记录产生两条（指令 + 清空），属正常。
 
 > HA sensor 状态值上限 255 字符，状态里已截断；完整文本在属性 `full_reply` 或 `/api/reply`。
 

@@ -6,15 +6,20 @@ import logging
 
 from homeassistant.components.text import TextEntity, TextMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import GenieBridgeApi, GenieBridgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+# How long the sent command stays visible in the box (and in the logbook)
+# before the input is reset for the next command.
+CLEAR_DELAY = 0.8
 
 
 async def async_setup_entry(
@@ -57,33 +62,64 @@ class GenieCommandText(TextEntity):
             manufacturer="tmallgenie_open",
             model="文本口令桥接",
         )
+        self._clear_unsub = None
 
     async def async_set_value(self, value: str) -> None:
-        """Called when the user types in the box or text.set_value is used.
+        """Send the typed command, then make the box ready for the same text.
 
-        The entity is a *command input*, not a stored setting. HA's frontend
-        (hui-text-entity-row) only calls text.set_value when the entered value
-        differs from stateObj.state, and binds the input .value to that state.
-        Keeping the last command as the state therefore makes it impossible to
-        send the exact same text twice from the UI.
+        HA frontend (hui-text-entity-row) binds the input `.value` to
+        `stateObj.state` and only calls text.set_value when the entered value
+        differs from that state. Lit updates a bound property ONLY when the
+        bound value changes, so merely emitting a state_changed event with an
+        unchanged state does not clear the DOM input: the typed text stays in
+        the box and the next identical entry fires no change event.
 
-        Fix: keep state empty AND change extra_state_attributes on every send.
-        The attribute change forces a state_changed event, so the frontend
-        re-renders and resets the input box to empty. Without it, HA would
-        suppress the update (same state + same attributes) and the typed text
-        would stay in the DOM input, still blocking the next identical entry.
-        The sent command remains visible as the `last_command` attribute here
-        and on sensor.genie_reply.
+        Therefore the state must really change on every send:
+
+          1. set state to the command just sent  -> real state change, so the
+             logbook shows the command and Lit commits a different .value;
+          2. after CLEAR_DELAY, set state back to "" -> another real state
+             change, so Lit writes "" into the DOM input and clears the box.
+
+        The next identical command is then a genuine value change and works.
+        `last_command` / `sent_at` attributes keep a record after the reset.
         """
         value = (value or "").strip()
         if not value:
             return
         await self._api.async_say(value)
-        self._attr_native_value = ""
+
+        # Cancel a pending clear from a previous rapid send.
+        if self._clear_unsub:
+            self._clear_unsub()
+            self._clear_unsub = None
+
+        self._attr_native_value = value
         self._attr_extra_state_attributes = {
             "last_command": value,
             "sent_at": dt_util.utcnow().isoformat(),
         }
         self.async_write_ha_state()
+        self._clear_unsub = async_call_later(
+            self.hass, CLEAR_DELAY, self._clear_input
+        )
         # Fetch the cloud reply as soon as possible.
         await self._coordinator.async_request_refresh()
+
+    @callback  # run on the event loop, NOT in an executor thread
+    def _clear_input(self, _now=None) -> None:
+        """Reset the input box (state change -> frontend clears the DOM value).
+
+        Without @callback, async_call_later treats a plain sync method as an
+        executor job and async_write_ha_state() raises the HA thread-safety
+        RuntimeError, so the clear never happens.
+        """
+        self._clear_unsub = None
+        self._attr_native_value = ""
+        self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel the pending clear when the entity is removed."""
+        if self._clear_unsub:
+            self._clear_unsub()
+            self._clear_unsub = None
