@@ -63,7 +63,9 @@ tmallgenie-bridge/
 ├─ .dockerignore / .gitignore
 ├─ upstream/.gitkeep          可选：离线构建时放上游 checkout
 ├─ ha/custom_components/tmallgenie_bridge/   HA 自定义集成
+│  └─ brand/icon.png, icon@2x.png           集成卡片图标
 ├─ ha/automations.yaml        基于集成的自动化示例
+├─ tools/make_icon.py         重新生成品牌图标（Pillow，带完整注释）
 ├─ LICENSE / NOTICE           许可与致谢
 └─ README.md
 ```
@@ -172,6 +174,31 @@ docker stats tmallgenie-bridge --no-stream
 更多示例见 `ha/automations.yaml`（开关、中文数字温度映射、回复事件播报）。**不需要** `rest_command` 或 `rest` sensor，也不需要改 `configuration.yaml`。
 
 > HA sensor 状态值上限 255 字符，状态里已截断；完整文本在属性 `full_reply` 或 `/api/reply`。
+
+### 集成图标
+
+Home Assistant 2026.3 起，自定义集成可以自带品牌图片，放在集成目录的 `brand/` 下，由 `/api/brands/integration/{domain}/{image}` 提供，**本地图片优先于 brands CDN**，无需向 `home-assistant/brands` 提 PR、无需改 `manifest.json`。本仓库已附带：
+
+| 文件 | 尺寸 |
+|---|---|
+| `brand/icon.png` | 256×256（规范要求） |
+| `brand/icon@2x.png` | 512×512（hDPI） |
+
+图案是原创的「虚拟智能音箱」橙红徽章，不含天猫精灵官方商标，也不使用 HA 品牌素材（自定义集成禁止）。`dark_icon.png` / `logo.png` 未提供时，brands 视图自动回退到 `icon.png`。
+
+```bash
+# 重新生成（需 Pillow）
+python tools/make_icon.py
+```
+
+**注意**：`has_branding` 是 HA loader 启动时扫描目录得到的缓存属性，新增 `brand/` 后必须**重启 HA** 才生效；浏览器若仍显示旧占位图，强刷（Ctrl+F5）一次。可用普通 HA 令牌验证：
+
+```bash
+curl -H "Authorization: Bearer <HA_TOKEN>" \
+  http://<HA_HOST>:8123/api/brands/integration/tmallgenie_bridge/icon.png -o icon.png
+```
+
+返回 200 `image/png` 且字节数与仓库文件一致即为本地图标；若明显更小，则是 CDN 占位图。
 
 ## 资源实测（aarch64，2026-12-30）
 

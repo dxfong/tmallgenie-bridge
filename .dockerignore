@@ -5,6 +5,7 @@
 .github
 data/
 ha/
+tools/
 *.md
 LICENSE
 NOTICE
