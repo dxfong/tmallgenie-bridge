@@ -529,7 +529,9 @@ static void handle_reply_json(int fd)
     json_escape(cmd, cmd_esc, sizeof(cmd_esc));
     json_escape(reply, reply_esc, sizeof(reply_esc));
 
-    char body[NLU_MAX * 2 + 1024];
+    // Worst case: escaped reply (NLU_MAX*2) + escaped command (TEXT_MAX*2)
+    // + the fixed JSON scaffolding; keep headroom so snprintf never truncates.
+    char body[NLU_MAX * 2 + TEXT_MAX * 2 + 2048];
     snprintf(body, sizeof(body),
         "{\"ok\":true,\"last_command\":\"%s\",\"last_reply\":\"%s\","
         "\"command_age_sec\":%ld,\"reply_age_sec\":%ld,"
