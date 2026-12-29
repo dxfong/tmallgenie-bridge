@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import GenieBridgeApi, GenieBridgeCoordinator
@@ -58,12 +59,31 @@ class GenieCommandText(TextEntity):
         )
 
     async def async_set_value(self, value: str) -> None:
-        """Called when the user types in the box or text.set_value is used."""
+        """Called when the user types in the box or text.set_value is used.
+
+        The entity is a *command input*, not a stored setting. HA's frontend
+        (hui-text-entity-row) only calls text.set_value when the entered value
+        differs from stateObj.state, and binds the input .value to that state.
+        Keeping the last command as the state therefore makes it impossible to
+        send the exact same text twice from the UI.
+
+        Fix: keep state empty AND change extra_state_attributes on every send.
+        The attribute change forces a state_changed event, so the frontend
+        re-renders and resets the input box to empty. Without it, HA would
+        suppress the update (same state + same attributes) and the typed text
+        would stay in the DOM input, still blocking the next identical entry.
+        The sent command remains visible as the `last_command` attribute here
+        and on sensor.genie_reply.
+        """
         value = (value or "").strip()
         if not value:
             return
         await self._api.async_say(value)
-        self._attr_native_value = value
+        self._attr_native_value = ""
+        self._attr_extra_state_attributes = {
+            "last_command": value,
+            "sent_at": dt_util.utcnow().isoformat(),
+        }
         self.async_write_ha_state()
         # Fetch the cloud reply as soon as possible.
         await self._coordinator.async_request_refresh()

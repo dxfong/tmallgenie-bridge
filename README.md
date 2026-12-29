@@ -156,7 +156,7 @@ docker stats tmallgenie-bridge --no-stream
 
 | 实体 | 作用 |
 |---|---|
-| `text.genie_command` | 控制实体：文本框。输入口令即发送（`text.set_value` 也可用于自动化） |
+| `text.genie_command` | 控制实体：文本框。输入口令即发送（`text.set_value` 也可用于自动化），**发完自动清空**，可重复发送完全相同的口令；属性 `last_command` / `sent_at` 保留记录 |
 | `sensor.genie_reply` | 传感器：最后一条云端回复。属性含 `full_reply`、`last_command`、age、连接/授权状态 |
 
 另发事件 `tmallgenie_bridge_reply`（字段 `text`、`last_command`、`reply_age_sec`），新回复到达即触发，自动化用 `platform: event` 监听。
@@ -172,6 +172,8 @@ docker stats tmallgenie-bridge --no-stream
 ```
 
 更多示例见 `ha/automations.yaml`（开关、中文数字温度映射、回复事件播报）。**不需要** `rest_command` 或 `rest` sensor，也不需要改 `configuration.yaml`。
+
+> **为什么发完会清空**：HA 前端 `hui-text-entity-row` 只在输入值 `!== stateObj.state` 时才调 `text.set_value`，且输入框 `.value` 绑定到 `stateObj.state`。若把上次口令留在实体状态里，再次输入一字不差的文本不会触发 `change`，指令发不出去。集成把实体当作**命令输入框**：发送后 state 置空，同时更新 `last_command` / `sent_at` 属性，以强制一次 `state_changed` 事件让前端重新渲染并清空输入框。后端 `text.set_value` 服务本身没有去重，自动化里重复发同一文本一直是可行的。
 
 > HA sensor 状态值上限 255 字符，状态里已截断；完整文本在属性 `full_reply` 或 `/api/reply`。
 
