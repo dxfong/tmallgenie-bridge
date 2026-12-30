@@ -62,6 +62,11 @@
 #define TEXT_MAX            (512)
 #define NLU_MAX             (4096)
 #define DEFAULT_HTTP_PORT   8080
+// Ring buffer of recent cloud replies. HA polls /api/reply every few seconds,
+// so two replies can arrive between two polls; without history the second one
+// would be swallowed by a single "seq changed" check.
+#define REPLY_HISTORY_MAX   32
+#define REPLY_OUT_MAX       16
 
 // ---------------------------------------------------------------------------
 // Shared state.  SDK callbacks run on SDK threads; HTTP handlers run on
@@ -83,7 +88,13 @@ static time_t g_last_command_time = 0;
 // produce identical reply text (e.g. asking the time twice in the same minute);
 // HA needs this to tell a *new* reply from a stale one instead of deduping by
 // text. Resets on container restart, which is fine for polling consumers.
+typedef struct {
+    unsigned long seq;
+    char text[NLU_MAX];
+    time_t ts;
+} ReplyRecord;
 static unsigned long g_reply_seq = 0;
+static ReplyRecord g_reply_history[REPLY_HISTORY_MAX];
 
 static GenieSdk_Callback_t *g_sdk_callback = NULL;
 static volatile sig_atomic_t g_stop = 0;
@@ -115,9 +126,13 @@ static void on_command(Genie_Domain_t domain, Genie_Command_t command, const cha
             pthread_mutex_lock(&g_state_lock);
             snprintf(g_last_reply, sizeof(g_last_reply), "%s", text);
             snprintf(g_last_nlu, sizeof(g_last_nlu), "%s", text);
-            g_reply_seq++;
             g_last_reply_time = time(NULL);
             g_last_nlu_time = g_last_reply_time;
+            g_reply_seq++;
+            ReplyRecord *rec = &g_reply_history[g_reply_seq % REPLY_HISTORY_MAX];
+            rec->seq = g_reply_seq;
+            snprintf(rec->text, sizeof(rec->text), "%s", text);
+            rec->ts = g_last_reply_time;
             pthread_mutex_unlock(&g_state_lock);
             OS_LOGW(TAG, "CloudReply: %s", text);
         }
@@ -523,6 +538,8 @@ static void handle_reply_json(int fd)
     char reply[NLU_MAX], reply_esc[NLU_MAX * 2];
     time_t cmd_t = 0, reply_t = 0;
     unsigned long seq = 0;
+    ReplyRecord snap[REPLY_OUT_MAX];
+    int snap_n = 0;
 
     pthread_mutex_lock(&g_state_lock);
     gw = g_gateway_connected;
@@ -532,24 +549,48 @@ static void handle_reply_json(int fd)
     cmd_t = g_last_command_time;
     reply_t = g_last_reply_time;
     seq = g_reply_seq;
+    // Oldest->newest, at most REPLY_OUT_MAX entries still present in the ring.
+    unsigned long first = (seq > REPLY_OUT_MAX) ? seq - REPLY_OUT_MAX + 1 : 1;
+    for (unsigned long s = first; s <= seq && snap_n < REPLY_OUT_MAX; s++) {
+        ReplyRecord *r = &g_reply_history[s % REPLY_HISTORY_MAX];
+        if (r->seq == s) snap[snap_n++] = *r;
+    }
     pthread_mutex_unlock(&g_state_lock);
 
     json_escape(cmd, cmd_esc, sizeof(cmd_esc));
     json_escape(reply, reply_esc, sizeof(reply_esc));
 
-    // Worst case: escaped reply (NLU_MAX*2) + escaped command (TEXT_MAX*2)
-    // + the fixed JSON scaffolding; keep headroom so snprintf never truncates.
-    char body[NLU_MAX * 2 + TEXT_MAX * 2 + 2048];
-    snprintf(body, sizeof(body),
+    // Headroom for the scalar fields plus every escaped history entry.
+    size_t cap = NLU_MAX * 2 + TEXT_MAX * 2 + 2048
+               + (size_t)REPLY_OUT_MAX * (NLU_MAX * 2 + 256);
+    char *body = malloc(cap);
+    if (!body) {
+        http_json(fd, 500, "Internal Server Error",
+                  "{\"ok\":false,\"error\":\"out of memory\"}");
+        return;
+    }
+    int n = snprintf(body, cap,
         "{\"ok\":true,\"last_command\":\"%s\",\"last_reply\":\"%s\","
         "\"command_age_sec\":%ld,\"reply_age_sec\":%ld,\"reply_seq\":%lu,"
-        "\"gateway_connected\":%s,\"account_authorized\":%s}",
+        "\"gateway_connected\":%s,\"account_authorized\":%s",
         cmd_esc, reply_esc,
         (long)(cmd_t ? time(NULL) - cmd_t : -1),
         (long)(reply_t ? time(NULL) - reply_t : -1),
         seq,
         gw ? "true" : "false", auth ? "true" : "false");
+    size_t used = (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+    used += snprintf(body + used, cap - used, ",\"replies\":[");
+    for (int i = 0; i < snap_n; i++) {
+        char esc[NLU_MAX * 2];
+        json_escape(snap[i].text, esc, sizeof(esc));
+        used += snprintf(body + used, cap - used,
+            "%s{\"seq\":%lu,\"text\":\"%s\",\"ts\":%ld}",
+            i ? "," : "", snap[i].seq, esc, (long)snap[i].ts);
+        if (used >= cap) { used = cap - 1; break; }
+    }
+    snprintf(body + used, cap - used, "]}");
     http_json(fd, 200, "OK", body);
+    free(body);
 }
 
 // POST /say {"text":"..."}  or  GET /say?text=...

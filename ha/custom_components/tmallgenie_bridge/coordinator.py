@@ -1,18 +1,23 @@
 """HTTP client + DataUpdateCoordinator for tmallgenie-bridge.
 
 The bridge exposes /api/reply with the latest command, the cloud reply text,
-a monotonic reply_seq and connection state. We poll it and fire an event
-(and a logbook entry) whenever a *new* reply arrives.
+a monotonic reply_seq, a short reply history and connection state. We poll it
+and fire an event (and a logbook entry) for EVERY new reply.
 
-The cloud can answer two consecutive commands with exactly the same text
-(e.g. asking the time twice in the same minute). Deduping on the text would
-silently swallow the second reply, so we dedupe on reply_seq instead.
+Two mechanisms otherwise hide replies:
+  * the cloud can answer two consecutive commands with identical text
+    (e.g. asking the time twice in the same minute), so text comparison wins
+    nothing;
+  * two replies can arrive inside one poll interval, so looking only at the
+    latest seq would merge them into one.
+The bridge keeps a ring buffer of recent replies; we walk every unseen seq.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 
 import aiohttp
@@ -24,6 +29,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     ATTR_LAST_COMMAND,
+    ATTR_REPLIES,
     ATTR_REPLY,
     ATTR_REPLY_SEQ,
     DEFAULT_SCAN_INTERVAL,
@@ -97,37 +103,51 @@ class GenieBridgeCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict:
         data = await self.api.async_get_reply()
-        reply = data.get(ATTR_REPLY, "") or ""
         seq = data.get(ATTR_REPLY_SEQ)
+        replies = data.get(ATTR_REPLIES)
+        if not isinstance(replies, list):
+            # Older bridge without history: fall back to a single snapshot.
+            replies = (
+                [{"seq": seq, "text": data.get(ATTR_REPLY, ""), "ts": None}]
+                if seq is not None
+                else []
+            )
 
-        is_new = (
-            bool(reply)
-            and self._known_reply_seq is not None
-            and seq is not None
-            and seq != self._known_reply_seq
-        )
-        if seq is not None:
-            self._known_reply_seq = seq
+        if self._known_reply_seq is None:
+            self._known_reply_seq = max(
+                [r.get("seq", 0) for r in replies if isinstance(r, dict)]
+                or [seq or 0]
+            )
+            return data
 
-        if is_new:
-            # Event: automations can react even when the text is unchanged.
+        for item in sorted(
+            (r for r in replies if isinstance(r, dict)),
+            key=lambda r: r.get("seq", 0) or 0,
+        ):
+            item_seq = item.get("seq")
+            text = item.get("text") or ""
+            if item_seq is None or not text or item_seq <= self._known_reply_seq:
+                continue
+            self._known_reply_seq = item_seq
+
+            ts = item.get("ts")
+            age = max(0, int(time.time() - ts)) if isinstance(ts, (int, float)) else -1
             self.hass.bus.async_fire(
                 EVENT_REPLY,
                 {
-                    "text": reply,
+                    "text": text,
                     ATTR_LAST_COMMAND: data.get(ATTR_LAST_COMMAND, ""),
-                    "reply_age_sec": data.get("reply_age_sec", -1),
-                    ATTR_REPLY_SEQ: seq,
+                    "reply_age_sec": age,
+                    ATTR_REPLY_SEQ: item_seq,
                 },
             )
-            # Logbook entry: sensor.genie_reply state is unchanged when the
-            # cloud repeats the same text, so HA would show nothing in 活动记录.
-            # An explicit logbook_entry event is recorded every single time.
+            # sensor.genie_reply state does not change when the cloud repeats
+            # the same text, so HA would show nothing in 活动记录 without this.
             self.hass.bus.async_fire(
                 EVENT_LOGBOOK_ENTRY,
                 {
                     LOGBOOK_NAME: LOGBOOK_ENTRY_NAME,
-                    LOGBOOK_MESSAGE: reply,
+                    LOGBOOK_MESSAGE: text,
                     LOGBOOK_DOMAIN: DOMAIN,
                     LOGBOOK_ENTITY_ID: REPLY_ENTITY_ID,
                 },

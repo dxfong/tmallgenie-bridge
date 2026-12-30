@@ -114,7 +114,7 @@ docker run -d --name tmallgenie-bridge --restart unless-stopped \
 | GET | `/` `/qrcode` | HTML 面板：二维码 + 状态 + 口令发送表单 |
 | GET | `/qrcode.png` | 绑定二维码 PNG |
 | GET | `/api/qrcode` | JSON：qrcode / 状态 / 最近回复 |
-| GET | `/api/reply` | JSON：`last_command`、`last_reply`、各自 age、`reply_seq`（每条云端回复递增）、连接/授权状态（供 HA 轮询） |
+| GET | `/api/reply` | JSON：`last_command`、`last_reply`、各自 age、`reply_seq`（每条云端回复递增）、`replies[]`（最近 16 条 `{seq,text,ts}`）、连接/授权状态（供 HA 轮询） |
 | GET | `/health` | JSON 健康检查 |
 | GET | `/bind` | 触发 `QueryUserInfo` 刷新二维码 |
 | POST | `/say` | `{"text":"打开电热毯"}` → 注入口令 |
@@ -161,7 +161,7 @@ docker stats tmallgenie-bridge --no-stream
 
 另发事件 `tmallgenie_bridge_reply`（字段 `text`、`last_command`、`reply_age_sec`、`reply_seq`），新回复到达即触发，自动化用 `platform: event` 监听。
 
-> **相同回复也不会漏**：连续问两次「现在几点」，云端可能返回完全相同的文本。集成按 `/api/reply` 的 `reply_seq`（每条 `Speak` 递增）判定"新回复"，而不是比对文本：每次都会发 `tmallgenie_bridge_reply` 事件，并额外写一条 `logbook_entry`（名称「天猫精灵回复」）到 HA 活动记录。否则 `sensor.genie_reply` 状态不变，活动记录里不会出现第二次回复。
+> **相同回复、快速连发也不会漏**：连续问两次「现在几点」，云端可能返回完全相同的文本，且两条回复可能都落在一次 5 秒轮询间隔内。桥接用 `g_reply_history` 环形缓冲保留最近 32 条回复，`/api/reply` 返回最近 16 条 `replies[]`；集成遍历所有未见过的 `seq`，逐条发 `tmallgenie_bridge_reply` 事件并写 `logbook_entry`（名称「天猫精灵回复」）到 HA 活动记录。否则 `sensor.genie_reply` 状态不变、活动记录也不会出现第二次回复。
 
 自动化最简写法：
 

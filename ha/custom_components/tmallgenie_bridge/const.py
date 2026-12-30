@@ -15,6 +15,7 @@ ATTR_LAST_COMMAND = "last_command"
 ATTR_REPLY = "last_reply"
 ATTR_FULL_REPLY = "full_reply"
 ATTR_REPLY_SEQ = "reply_seq"
+ATTR_REPLIES = "replies"
 
 SERVICE_SAY = "say"
 EVENT_REPLY = "tmallgenie_bridge_reply"
