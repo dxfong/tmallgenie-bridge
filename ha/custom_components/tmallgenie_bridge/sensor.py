@@ -13,6 +13,7 @@ from .const import (
     ATTR_FULL_REPLY,
     ATTR_LAST_COMMAND,
     ATTR_REPLY,
+    ATTR_REPLY_SEQ,
     DOMAIN,
     SENSOR_STATE_MAX,
 )
@@ -64,6 +65,7 @@ class GenieReplySensor(CoordinatorEntity, SensorEntity):
             ATTR_LAST_COMMAND: data.get(ATTR_LAST_COMMAND, ""),
             "command_age_sec": data.get("command_age_sec", -1),
             "reply_age_sec": data.get("reply_age_sec", -1),
+            ATTR_REPLY_SEQ: data.get(ATTR_REPLY_SEQ, 0),
             "gateway_connected": data.get("gateway_connected", False),
             "account_authorized": data.get("account_authorized", False),
         }

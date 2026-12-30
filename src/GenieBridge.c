@@ -79,6 +79,11 @@ static char g_last_command[TEXT_MAX];// last text command injected by HA
 static time_t g_last_nlu_time = 0;
 static time_t g_last_reply_time = 0;
 static time_t g_last_command_time = 0;
+// Monotonic counter for every cloud Speak reply. Two consecutive commands can
+// produce identical reply text (e.g. asking the time twice in the same minute);
+// HA needs this to tell a *new* reply from a stale one instead of deduping by
+// text. Resets on container restart, which is fine for polling consumers.
+static unsigned long g_reply_seq = 0;
 
 static GenieSdk_Callback_t *g_sdk_callback = NULL;
 static volatile sig_atomic_t g_stop = 0;
@@ -110,6 +115,7 @@ static void on_command(Genie_Domain_t domain, Genie_Command_t command, const cha
             pthread_mutex_lock(&g_state_lock);
             snprintf(g_last_reply, sizeof(g_last_reply), "%s", text);
             snprintf(g_last_nlu, sizeof(g_last_nlu), "%s", text);
+            g_reply_seq++;
             g_last_reply_time = time(NULL);
             g_last_nlu_time = g_last_reply_time;
             pthread_mutex_unlock(&g_state_lock);
@@ -516,6 +522,7 @@ static void handle_reply_json(int fd)
     char cmd[TEXT_MAX], cmd_esc[TEXT_MAX * 2];
     char reply[NLU_MAX], reply_esc[NLU_MAX * 2];
     time_t cmd_t = 0, reply_t = 0;
+    unsigned long seq = 0;
 
     pthread_mutex_lock(&g_state_lock);
     gw = g_gateway_connected;
@@ -524,6 +531,7 @@ static void handle_reply_json(int fd)
     snprintf(reply, sizeof(reply), "%s", g_last_reply);
     cmd_t = g_last_command_time;
     reply_t = g_last_reply_time;
+    seq = g_reply_seq;
     pthread_mutex_unlock(&g_state_lock);
 
     json_escape(cmd, cmd_esc, sizeof(cmd_esc));
@@ -534,11 +542,12 @@ static void handle_reply_json(int fd)
     char body[NLU_MAX * 2 + TEXT_MAX * 2 + 2048];
     snprintf(body, sizeof(body),
         "{\"ok\":true,\"last_command\":\"%s\",\"last_reply\":\"%s\","
-        "\"command_age_sec\":%ld,\"reply_age_sec\":%ld,"
+        "\"command_age_sec\":%ld,\"reply_age_sec\":%ld,\"reply_seq\":%lu,"
         "\"gateway_connected\":%s,\"account_authorized\":%s}",
         cmd_esc, reply_esc,
         (long)(cmd_t ? time(NULL) - cmd_t : -1),
         (long)(reply_t ? time(NULL) - reply_t : -1),
+        seq,
         gw ? "true" : "false", auth ? "true" : "false");
     http_json(fd, 200, "OK", body);
 }

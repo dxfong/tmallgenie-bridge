@@ -1,8 +1,12 @@
 """HTTP client + DataUpdateCoordinator for tmallgenie-bridge.
 
-The bridge exposes /api/reply with the latest command, the cloud reply text
-and connection state.  We poll it and fire an event whenever a *new* reply
-arrives, so automations can use an event trigger instead of polling state.
+The bridge exposes /api/reply with the latest command, the cloud reply text,
+a monotonic reply_seq and connection state. We poll it and fire an event
+(and a logbook entry) whenever a *new* reply arrives.
+
+The cloud can answer two consecutive commands with exactly the same text
+(e.g. asking the time twice in the same minute). Deduping on the text would
+silently swallow the second reply, so we dedupe on reply_seq instead.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from datetime import timedelta
 
 import aiohttp
 
+from homeassistant.const import EVENT_LOGBOOK_ENTRY
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -20,6 +25,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     ATTR_LAST_COMMAND,
     ATTR_REPLY,
+    ATTR_REPLY_SEQ,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     EVENT_REPLY,
@@ -27,6 +33,14 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 10
+
+# logbook_entry payload keys (homeassistant.components.logbook.const)
+LOGBOOK_NAME = "name"
+LOGBOOK_MESSAGE = "message"
+LOGBOOK_DOMAIN = "domain"
+LOGBOOK_ENTITY_ID = "entity_id"
+REPLY_ENTITY_ID = "sensor.genie_reply"
+LOGBOOK_ENTRY_NAME = "天猫精灵回复"
 
 
 class GenieBridgeApi:
@@ -63,7 +77,7 @@ class GenieBridgeApi:
 
 
 class GenieBridgeCoordinator(DataUpdateCoordinator):
-    """Polls /api/reply and emits tmallgenie_bridge_reply on new text."""
+    """Polls /api/reply and emits tmallgenie_bridge_reply on every new reply."""
 
     def __init__(
         self,
@@ -78,24 +92,44 @@ class GenieBridgeCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=max(1, scan_interval)),
         )
         self.api = api
-        self._known_reply: str | None = None
+        # None = first refresh; do not announce a reply that predates HA start.
+        self._known_reply_seq: int | None = None
 
     async def _async_update_data(self) -> dict:
         data = await self.api.async_get_reply()
         reply = data.get(ATTR_REPLY, "") or ""
+        seq = data.get(ATTR_REPLY_SEQ)
 
-        # Fire only when the reply text actually changes.  The bridge also
-        # receives unsolicited cloud pushes (e.g. "现在是1点15分，我已联网"),
-        # so attach last_command and let automations filter if needed.
-        if reply and self._known_reply is not None and reply != self._known_reply:
+        is_new = (
+            bool(reply)
+            and self._known_reply_seq is not None
+            and seq is not None
+            and seq != self._known_reply_seq
+        )
+        if seq is not None:
+            self._known_reply_seq = seq
+
+        if is_new:
+            # Event: automations can react even when the text is unchanged.
             self.hass.bus.async_fire(
                 EVENT_REPLY,
                 {
                     "text": reply,
                     ATTR_LAST_COMMAND: data.get(ATTR_LAST_COMMAND, ""),
                     "reply_age_sec": data.get("reply_age_sec", -1),
+                    ATTR_REPLY_SEQ: seq,
                 },
             )
-        if reply:
-            self._known_reply = reply
+            # Logbook entry: sensor.genie_reply state is unchanged when the
+            # cloud repeats the same text, so HA would show nothing in 活动记录.
+            # An explicit logbook_entry event is recorded every single time.
+            self.hass.bus.async_fire(
+                EVENT_LOGBOOK_ENTRY,
+                {
+                    LOGBOOK_NAME: LOGBOOK_ENTRY_NAME,
+                    LOGBOOK_MESSAGE: reply,
+                    LOGBOOK_DOMAIN: DOMAIN,
+                    LOGBOOK_ENTITY_ID: REPLY_ENTITY_ID,
+                },
+            )
         return data
